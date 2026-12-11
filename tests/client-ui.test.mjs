@@ -272,3 +272,112 @@ test('client-ui mounts 3 chips below footer, aligns popover left, fills composer
     controller.dispose();
   }
 });
+
+test('client-ui supports real Antigravity 2.39 user-input-step, agent-response footer bar, and Powertools ghost exclusion', async () => {
+  const { doc } = createMiniDom();
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const userStep = doc.createElement('div');
+  userStep.setAttribute('data-testid', 'user-input-step');
+  const userBubble = doc.createElement('div');
+  userBubble.setAttribute('data-testid', 'user-message-bubble');
+  userBubble.textContent = '帮我排查代理延迟问题';
+  userStep.appendChild(userBubble);
+
+  const respWrap = doc.createElement('div');
+  const agentResp = doc.createElement('div');
+  agentResp.setAttribute('data-testid', 'agent-response');
+  const md = doc.createElement('div');
+  md.setAttribute('data-markdown-root', 'true');
+  md.textContent = '已定位到路由规则触发了二次 DNS 解析。';
+  agentResp.appendChild(md);
+
+  const actionRow = doc.createElement('div');
+  actionRow.style.display = 'flex';
+  const copyBtn = doc.createElement('button');
+  copyBtn.setAttribute('aria-label', '复制');
+  actionRow.appendChild(copyBtn);
+
+  respWrap.appendChild(agentResp);
+  respWrap.appendChild(actionRow);
+
+  const ghostBox = doc.createElement('div');
+  ghostBox.setAttribute('data-testid', 'agy-composer-ghost-text');
+  ghostBox.setAttribute('data-agy-ghost-phase', 'ready');
+  const ghostLabel = doc.createElement('span');
+  ghostLabel.className = 'agy-beta-ghost-label';
+  ghostLabel.textContent = '请帮我直接修改配置文件';
+  ghostBox.appendChild(ghostLabel);
+
+  view.appendChild(userStep);
+  view.appendChild(respWrap);
+  view.appendChild(ghostBox);
+  doc.body.appendChild(view);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-agy-239' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let capturedParams = null;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    getPathname: () => '/c/conv-agy-239',
+    initialConfig: { enabled: true, hasApiKey: true, model: 'auto/deepseek-v4-pro', triggerMode: 'on-reply-complete' },
+    async request(method, params) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, hasApiKey: true, model: 'auto/deepseek-v4-pro', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        capturedParams = params;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '测试直连延迟', prompt: '帮我测一下直连与代理节点的延迟对比' },
+            { title: '检查 DNS 缓存', prompt: '查看当前 DNS 缓存和上游服务器配置' },
+            { title: '导出诊断报告', prompt: '把刚才的排查结论整理成排查清单' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    await controller.triggerGenerate({ force: false });
+    assert.ok(capturedParams, 'generate RPC must fire on Antigravity 2.39 DOM');
+    assert.equal(capturedParams.turns.length, 1);
+    assert.match(capturedParams.turns[0].user, /代理延迟/);
+    assert.match(capturedParams.turns[0].assistant, /DNS 解析/);
+    assert.deepEqual([...capturedParams.excludeTexts], ['请帮我直接修改配置文件']);
+
+    const row = doc.querySelector('[data-testid="ptmod-followup-row"]');
+    assert.ok(row, 'chips row must mount');
+    assert.equal(row.previousElementSibling, actionRow, 'chips row must mount directly after copy/action flex row');
+  } finally {
+    controller.dispose();
+  }
+});
