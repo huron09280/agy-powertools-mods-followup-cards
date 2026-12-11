@@ -4,23 +4,23 @@
     "main.mjs"
   ],
   "env": {
-    "PTMOD_FOLLOWUP_VERSION": "1.0.0",
+    "PTMOD_FOLLOWUP_VERSION": "1.0.1",
     "NODE_USE_ENV_PROXY": "0"
   },
   "restart_policy": "always",
-  "display_name": "Follow-up Cards",
-  "description": "Display 3 native-styled follow-up suggestion cards below each reply with hover preview and click-to-fill.",
+  "display_name": "追问建议卡片",
+  "description": "在每轮回复下方展示 3 枚原生无边框追问建议卡片，支持左对齐悬停预览与一键填入输入框。",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false
   },
   "ui_config": {
-    "display_name": "Follow-up Cards",
+    "display_name": "追问建议卡片",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "Follow-up Cards"
+        "title": "追问建议卡片"
       }
     ]
   }

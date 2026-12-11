@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-followup-cards",
-  "displayName": "Follow-up Suggestion Cards",
-  "version": "1.0.0",
+  "displayName": "追问建议卡片",
+  "version": "1.0.1",
   "author": "huron09280",
-  "description": "Display 3 native-styled follow-up suggestion cards with left-aligned hover previews below each Antigravity reply and click to fill the composer."
+  "description": "在每轮 Antigravity 回复下方展示 3 枚原生无边框追问建议卡片，悬停查看左对齐完整预览，点击直接填入输入框。"
 }
