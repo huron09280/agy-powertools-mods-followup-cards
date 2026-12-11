@@ -56,6 +56,78 @@ test('sidecar web UI enforces token auth, hides raw API keys, and persists updat
   }
 });
 
+test('sidecar web UI fails closed with empty token, sets security headers, and blocks cross-origin key reuse on /api/test', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ptmod-sec-'));
+  const store = createConfigStore(join(dir, 'config.json'));
+  store.set({
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-openai-origin-secret-123456'
+  });
+
+  // 1. Fail-closed when token is empty
+  const closeNoToken = await startSidecarWebUi({
+    port: 0,
+    token: '',
+    version: '1.0.4',
+    configStore: store,
+    env: { __PTMOD_ALLOW_EPHEMERAL_PORT: '1' }
+  });
+  try {
+    const res = await fetch(`${closeNoToken.origin}/api/status`);
+    assert.equal(res.status, 401);
+  } finally {
+    await closeNoToken();
+  }
+
+  // 2. Security headers & cross-origin key isolation on /api/test
+  const capturedHeaders = [];
+  const closeAuth = await startSidecarWebUi({
+    port: 0,
+    token: 'tok-sec',
+    version: '1.0.4',
+    configStore: store,
+    env: { __PTMOD_ALLOW_EPHEMERAL_PORT: '1' },
+    fetcher: async (url, init) => {
+      capturedHeaders.push({ url, headers: init.headers });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: 'OK' } }] })
+      };
+    }
+  });
+  try {
+    const htmlRes = await fetch(`${closeAuth.origin}/`);
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(htmlRes.headers.get('cache-control'), 'no-store');
+    assert.match(String(htmlRes.headers.get('content-security-policy') || ''), /default-src 'self'/);
+
+    // Different origin without explicit key must NOT leak saved OpenAI key
+    const crossRes = await fetch(`${closeAuth.origin}/api/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-sec' },
+      body: JSON.stringify({ baseUrl: 'https://evil.example.com/v1', model: 'gpt-4o-mini' })
+    });
+    assert.equal(crossRes.status, 400);
+    assert.equal(capturedHeaders.length, 0, 'must not send saved key to a different origin');
+
+    // Same origin reuses saved key cleanly
+    const sameRes = await fetch(`${closeAuth.origin}/api/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-sec' },
+      body: JSON.stringify({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' })
+    });
+    assert.equal(sameRes.status, 200);
+    assert.equal(capturedHeaders.length, 1);
+    assert.equal(capturedHeaders[0].headers.Authorization, 'Bearer sk-openai-origin-secret-123456');
+  } finally {
+    await closeAuth();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('static security audit: zero innerHTML, outerHTML, insertAdjacentHTML, or eval in runtime source', () => {
   const files = [
     'lib/client-ui.js',

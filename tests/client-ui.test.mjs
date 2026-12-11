@@ -397,3 +397,119 @@ test('client-ui supports real Antigravity 2.39 user-input-step, agent-response f
     controller.dispose();
   }
 });
+
+test('client-ui preserves completion trigger when reply footer mounts one tick after stop button disappears and hides dead refresh when unready', async () => {
+  const { doc } = createMiniDom();
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const userStep = doc.createElement('div');
+  userStep.setAttribute('data-testid', 'user-input-step');
+  userStep.textContent = '执行构建';
+
+  const respWrap = doc.createElement('div');
+  const agentResp = doc.createElement('div');
+  agentResp.setAttribute('data-testid', 'agent-response');
+  agentResp.textContent = '构建已完成。';
+  respWrap.appendChild(agentResp);
+
+  const stopBtn = doc.createElement('button');
+  stopBtn.setAttribute('data-testid', 'stop-button');
+  view.appendChild(userStep);
+  view.appendChild(respWrap);
+  view.appendChild(stopBtn);
+  doc.body.appendChild(view);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-delayed-footer' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    getPathname: () => '/c/conv-delayed-footer',
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '运行测试', prompt: '现在帮我跑一遍全量测试' },
+            { title: '检查产物', prompt: '核对一下打包产物体积' },
+            { title: '发布版本', prompt: '准备打 tag 并发布新版' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // Tick 1: turn is running
+    controller.sync();
+    assert.equal(genCount, 0);
+
+    // Tick 2: stop button disappears, but footer action row hasn't mounted yet
+    stopBtn.remove();
+    controller.sync();
+    assert.equal(genCount, 0);
+
+    // Tick 3: footer action row arrives 1 frame later -> pending completion must still trigger generation!
+    const actionRow = doc.createElement('div');
+    actionRow.style.display = 'flex';
+    const copyBtn = doc.createElement('button');
+    copyBtn.setAttribute('aria-label', '复制');
+    actionRow.appendChild(copyBtn);
+    respWrap.appendChild(actionRow);
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1);
+
+    // When config is not ready (remote endpoint missing API key), no dead refresh row should render
+    controller.dispose();
+    const unreadyCtrl = sandbox.__ptmodCreateFollowupCards({
+      document: doc,
+      window: win,
+      getPathname: () => '/c/conv-delayed-footer',
+      initialConfig: { enabled: true, ready: false, hasApiKey: false, isLoopback: false, model: 'gpt-4o-mini', triggerMode: 'on-reply-complete' },
+      async request() {
+        return { ok: true, config: { enabled: true, ready: false, hasApiKey: false, isLoopback: false, model: 'gpt-4o-mini', triggerMode: 'on-reply-complete' } };
+      }
+    });
+    try {
+      unreadyCtrl.sync();
+      assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'must not render dead refresh button when unready');
+    } finally {
+      unreadyCtrl.dispose();
+    }
+  } finally {
+    controller.dispose();
+  }
+});

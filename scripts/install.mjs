@@ -54,6 +54,8 @@ export function installCompanionMod({
 
   mkdirSync(paths.pluginsDir, { recursive: true });
   const stageDir = join(paths.pluginsDir, `.stage-${PLUGIN_ID}-${process.pid}-${randomBytes(4).toString('hex')}`);
+  const backupDir = join(paths.pluginsDir, `.backup-${PLUGIN_ID}-${process.pid}-${randomBytes(4).toString('hex')}`);
+  let backedUp = false;
 
   try {
     mkdirSync(stageDir, { recursive: true });
@@ -66,11 +68,18 @@ export function installCompanionMod({
     }
 
     if (existsSync(destRoot)) {
-      rmSync(destRoot, { recursive: true, force: true });
+      renameSync(destRoot, backupDir);
+      backedUp = true;
     }
     renameSync(stageDir, destRoot);
+    if (backedUp) {
+      rmSync(backupDir, { recursive: true, force: true });
+    }
   } catch (err) {
     rmSync(stageDir, { recursive: true, force: true });
+    if (backedUp && !existsSync(destRoot) && existsSync(backupDir)) {
+      try { renameSync(backupDir, destRoot); } catch {}
+    }
     throw err;
   }
 

@@ -15,6 +15,13 @@ test('plugin.json conforms strictly to Agy Powertools companion mod naming and s
   assert.ok(manifest.displayName && manifest.version && manifest.author && manifest.description);
 });
 
+test('install.ps1 is compatible with Windows PowerShell 5.1 (no PS7 ternary operator)', () => {
+  const ps1 = readFileSync(resolve('install.ps1'), 'utf8');
+  assert.equal(/\?\s*\$env:/.test(ps1), false, 'must not use PowerShell 7 ternary operator');
+  assert.match(ps1, /agy-node\.cmd/);
+  assert.match(ps1, /agy-node\.exe/);
+});
+
 test('installCompanionMod and uninstallCompanionMod preserve agy-powertools and other plugins', () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'ptmod-home-'));
   try {

@@ -4,7 +4,7 @@
     "main.mjs"
   ],
   "env": {
-    "PTMOD_FOLLOWUP_VERSION": "1.0.3",
+    "PTMOD_FOLLOWUP_VERSION": "1.0.4",
     "NODE_USE_ENV_PROXY": "0"
   },
   "restart_policy": "always",

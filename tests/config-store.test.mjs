@@ -51,10 +51,25 @@ test('config store persists privately with 0600 permissions and masks secrets in
   }
 });
 
-test('normalizeBaseUrl rejects non-http protocols and embedded credentials', () => {
+test('normalizeBaseUrl rejects non-http protocols, embedded credentials, query/hash, and control chars', () => {
   assert.throws(() => normalizeBaseUrl('file:///etc/passwd'), /http or https/);
   assert.throws(() => normalizeBaseUrl('https://user:pass@api.example.com/v1'), /credentials/);
+  assert.throws(() => normalizeBaseUrl('https://api.example.com/v1?foo=bar'), /query/);
+  assert.throws(() => normalizeBaseUrl('https://api.example.com/v1#frag'), /hash/);
+  assert.throws(() => normalizeBaseUrl('https://api.example.com/v1\r\n'), /control/);
   assert.equal(normalizeBaseUrl('https://api.example.com/v1///'), 'https://api.example.com/v1');
+
+  const dir = mkdtempSync(join(tmpdir(), 'ptmod-val-'));
+  try {
+    const store = createConfigStore(join(dir, 'config.json'));
+    assert.throws(() => store.set({ apiKey: 'sk-bad\r\nheader' }), /control/);
+    const remoteNoKey = toPublicConfig(store.set({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: '' }), {});
+    assert.equal(remoteNoKey.ready, false);
+    const loopbackNoKey = toPublicConfig(store.set({ baseUrl: 'http://127.0.0.1:3425', model: 'local-model', apiKey: '' }), {});
+    assert.equal(loopbackNoKey.ready, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('readPowertoolsProviderMetadata imports only non-secret fields read-only', () => {

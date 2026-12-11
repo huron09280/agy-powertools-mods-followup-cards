@@ -71,3 +71,20 @@ test('completeText redacts API keys from HTTP errors', async () => {
   assert.ok(!res.error.includes(secret));
   assert.equal(redactSecret(`Bearer ${secret}`, secret), 'Bearer [REDACTED]');
 });
+
+test('completeText omits empty auth headers on loopback anthropic and gemini gateways', async () => {
+  const seen = [];
+  const fetcher = makeMockFetcher((url, init) => {
+    seen.push(init.headers);
+    if (url.includes('/v1/messages')) return { body: { content: [{ type: 'text', text: 'ok' }] } };
+    return { body: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] } };
+  });
+
+  const a = await completeText({ protocol: 'anthropic', baseUrl: 'http://127.0.0.1:8080', model: 'm1', apiKey: '', userPrompt: 'hi', fetcher });
+  assert.equal(a.ok, true);
+  assert.equal('x-api-key' in seen[0], false);
+
+  const g = await completeText({ protocol: 'gemini', baseUrl: 'http://localhost:8080', model: 'm2', apiKey: '', userPrompt: 'hi', fetcher });
+  assert.equal(g.ok, true);
+  assert.equal('x-goog-api-key' in seen[1], false);
+});
