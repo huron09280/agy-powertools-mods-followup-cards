@@ -1,0 +1,274 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
+
+function createMiniDom() {
+  class MiniElement {
+    constructor(tag) {
+      this.tagName = String(tag || 'div').toUpperCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.children = [];
+      this.parentElement = null;
+      this.listeners = new Map();
+      this._textContent = '';
+      this.id = '';
+      this.className = '';
+      this.isConnected = true;
+      this._rect = { left: 120, top: 300, width: 140, height: 28, bottom: 328, right: 260 };
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map(c => c.textContent).join('');
+      return this._textContent;
+    }
+    set textContent(v) {
+      this._textContent = String(v ?? '');
+      this.children = [];
+    }
+    get innerText() { return this.textContent; }
+    setAttribute(k, v) {
+      const s = String(v);
+      this.attrs.set(k, s);
+      if (k === 'id') this.id = s;
+      if (k === 'class') this.className = s;
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertAdjacentElement(pos, el) {
+      if (pos === 'afterend' && this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this);
+        el.parentElement = this.parentElement;
+        this.parentElement.children.splice(idx + 1, 0, el);
+      }
+      return el;
+    }
+    get previousElementSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatch(type, ev = {}) {
+      const e = { preventDefault() {}, stopPropagation() {}, ...ev };
+      for (const fn of this.listeners.get(type) || []) fn(e);
+    }
+    dispatchEvent() {}
+    focus() {}
+    getBoundingClientRect() { return this._rect; }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    matches(sel) {
+      const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+      for (const p of parts) {
+        if (p.startsWith('.') && this.className.split(/\s+/).includes(p.slice(1))) return true;
+        const m = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        if (m) {
+          const val = this.getAttribute(m[1]);
+          if (m[2] === undefined ? val !== null : val === m[2]) return true;
+        }
+      }
+      return false;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const c of node.children) {
+          if (matchesCompound(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  function matchesCompound(el, selector) {
+    const groups = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+    for (const g of groups) {
+      const tokens = g.split(/\s+/);
+      const last = tokens[tokens.length - 1];
+      if (!el.matches(last)) continue;
+      if (tokens.length === 1) return true;
+      let ancestor = el.parentElement;
+      let matchedParent = false;
+      while (ancestor) {
+        if (ancestor.matches(tokens[0])) { matchedParent = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (matchedParent) return true;
+    }
+    return false;
+  }
+
+  const root = new MiniElement('html');
+  const head = new MiniElement('head');
+  const body = new MiniElement('body');
+  root.appendChild(head);
+  root.appendChild(body);
+
+  const docListeners = new Map();
+  const doc = {
+    head,
+    body,
+    documentElement: root,
+    createElement: tag => new MiniElement(tag),
+    getElementById: id => {
+      const stack = [head, body];
+      while (stack.length) {
+        const n = stack.pop();
+        if (n.id === id) return n;
+        for (const c of n.children) stack.push(c);
+      }
+      return null;
+    },
+    querySelectorAll: sel => root.querySelectorAll(sel),
+    querySelector: sel => root.querySelector(sel),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatchDoc(type) {
+      for (const fn of docListeners.get(type) || []) fn({});
+    }
+  };
+
+  return { doc, MiniElement };
+}
+
+test('client-ui mounts 3 chips below footer, aligns popover left, fills composer on click, and clears on switch', async () => {
+  const { doc } = createMiniDom();
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const userMsg = doc.createElement('div');
+  userMsg.setAttribute('data-testid', 'user-message');
+  userMsg.textContent = 'Check relay status';
+
+  const asstMsg = doc.createElement('div');
+  asstMsg.setAttribute('data-testid', 'assistant-message');
+  asstMsg.textContent = 'Relay is connected.';
+
+  const footer = doc.createElement('div');
+  footer.setAttribute('data-testid', 'response-footer');
+  footer.textContent = '1m ago';
+
+  const inputBox = doc.createElement('div');
+  inputBox.setAttribute('data-testid', 'agent-input-box');
+  const composer = doc.createElement('div');
+  composer.setAttribute('contenteditable', 'true');
+  inputBox.appendChild(composer);
+
+  view.appendChild(userMsg);
+  view.appendChild(asstMsg);
+  view.appendChild(footer);
+  view.appendChild(inputBox);
+  doc.body.appendChild(view);
+
+  let pathname = '/c/conv-alpha';
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { get pathname() { return pathname; } },
+    addEventListener() {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    getPathname: () => pathname,
+    initialConfig: { enabled: true, hasApiKey: true, model: 'test-model', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, hasApiKey: true, model: 'test-model', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        return {
+          ok: true,
+          suggestions: [
+            { title: 'Verify logs', prompt: 'Please inspect the latest relay logs.' },
+            { title: 'Test mobile', prompt: 'Help me test connectivity from mobile.' },
+            { title: 'Setup fallback', prompt: 'Configure a backup tunnel endpoint.' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    await controller.triggerGenerate({ force: false });
+
+    const row = doc.querySelector('[data-testid="ptmod-followup-row"]');
+    assert.ok(row, 'follow-up row should mount');
+    assert.equal(row.previousElementSibling, footer, 'row must mount directly after response footer');
+
+    const chips = row.querySelectorAll('[data-testid="ptmod-followup-chip"]');
+    assert.equal(chips.length, 3);
+
+    // Hover opens left-aligned popover
+    chips[1]._rect = { left: 260, top: 320, width: 110, height: 28, bottom: 348, right: 370 };
+    chips[1].dispatch('mouseenter');
+    const pop = doc.getElementById('ptmod-followup-tip-pop');
+    assert.equal(pop.getAttribute('data-visible'), 'true');
+    assert.equal(pop.textContent, 'Help me test connectivity from mobile.');
+    assert.equal(pop.style.left, '260px');
+
+    // Scroll hides popover
+    doc.dispatchDoc('scroll');
+    assert.equal(pop.getAttribute('data-visible'), null);
+
+    // Click fills composer
+    chips[0].dispatch('click');
+    assert.equal(composer.textContent, 'Please inspect the latest relay logs.');
+    assert.equal(chips[0].getAttribute('data-active'), 'true');
+
+    // Switch conversation clears old chips immediately
+    pathname = '/c/conv-beta';
+    controller.sync();
+    const rowAfterSwitch = doc.querySelector('[data-testid="ptmod-followup-row"]');
+    const chipsAfterSwitch = rowAfterSwitch ? rowAfterSwitch.querySelectorAll('[data-testid="ptmod-followup-chip"]') : [];
+    assert.equal(chipsAfterSwitch.length, 0);
+  } finally {
+    controller.dispose();
+  }
+});
