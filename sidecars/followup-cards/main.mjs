@@ -22,6 +22,8 @@ export async function startFollowupCardsSidecar({
   const paths = modPaths(home);
   const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const configStore = createConfigStore(paths.configPath);
+  const bootCfg = configStore.get();
+  onLog(`Loaded v${version} (enabled=${bootCfg.enabled}, model=${bootCfg.model || 'unset'}, triggerMode=${bootCfg.triggerMode})`);
   const generator = createCardsGenerator({ maxCache: 64 });
 
   const cdpHost = startCdpHost({
