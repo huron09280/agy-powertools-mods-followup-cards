@@ -84,10 +84,18 @@ function createMiniDom() {
       const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
       for (const p of parts) {
         if (p.startsWith('.') && this.className.split(/\s+/).includes(p.slice(1))) return true;
-        const m = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        const m = p.match(/^([a-zA-Z0-9_-]+)?\[([^=\]*]+)(\*?=)"?([^"\]]*)"?\]$/) || p.match(/^([a-zA-Z0-9_-]+)?\[([^=\]]+)\]$/);
         if (m) {
-          const val = this.getAttribute(m[1]);
-          if (m[2] === undefined ? val !== null : val === m[2]) return true;
+          const tag = m[1];
+          if (tag && this.tagName !== tag.toUpperCase()) continue;
+          const attr = m[2];
+          const op = m[3];
+          const expected = m[4];
+          const val = this.getAttribute(attr);
+          if (val === null) continue;
+          if (!op) return true;
+          if (op === '=' && val === expected) return true;
+          if (op === '*=' && val.includes(expected)) return true;
         }
       }
       return false;
@@ -377,6 +385,14 @@ test('client-ui supports real Antigravity 2.39 user-input-step, agent-response f
     const row = doc.querySelector('[data-testid="ptmod-followup-row"]');
     assert.ok(row, 'chips row must mount');
     assert.equal(row.previousElementSibling, actionRow, 'chips row must mount directly after copy/action flex row');
+
+    // When a new user turn arrives (no completed reply footer yet), old chips must be cleared immediately
+    const nextUserStep = doc.createElement('div');
+    nextUserStep.setAttribute('data-testid', 'user-input-step');
+    nextUserStep.textContent = '继续下一步';
+    view.appendChild(nextUserStep);
+    controller.sync();
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'old chips must clear when new turn starts');
   } finally {
     controller.dispose();
   }
