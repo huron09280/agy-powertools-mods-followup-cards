@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCardsPrompt,
+  buildConversationSummary,
   createCardsGenerator,
   detectConversationLanguage,
   parseFollowupCards
@@ -99,4 +100,27 @@ test('createCardsGenerator caches results per turn and bypasses cache on force r
   assert.equal(forced.cached, false);
   assert.equal(calls, 2);
   assert.notEqual(forced.suggestions[0].title, first.suggestions[0].title);
+});
+
+test('buildConversationSummary strips code blocks and preserves closing tail of long replies', () => {
+  const longCode = '```js\n' + 'const x = 1;\n'.repeat(200) + '```';
+  const filler = '中间分析细节。'.repeat(250);
+  const closing = '最后请确认：选方案 A 还是方案 B？';
+  const summary = buildConversationSummary([
+    { user: '帮我优化接口缓存', assistant: `开头结论\n${longCode}\n${filler}\n${closing}` }
+  ], { maxChars: 600 });
+
+  assert.ok(summary.includes('[code block]'), 'fenced code should collapse to [code block]');
+  assert.ok(summary.includes(closing), 'closing question at the tail must be preserved');
+});
+
+test('parseFollowupCards strips leading <think> reasoning tags before JSON', () => {
+  const raw = '<think>分析用户下一步最可能想做的三件事...</think>\n' + JSON.stringify([
+    { title: '执行方案A', prompt: '按方案 A 直接改吧' },
+    { title: '看方案B差异', prompt: '先对比一下方案 B 的改动量' },
+    { title: '暂不修改', prompt: '先不动代码，帮我记到待办里' }
+  ]);
+  const cards = parseFollowupCards(raw, { maxCards: 3 });
+  assert.equal(cards.length, 3);
+  assert.equal(cards[0].title, '执行方案A');
 });

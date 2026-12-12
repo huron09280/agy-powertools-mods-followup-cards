@@ -296,9 +296,20 @@ test('client-ui supports real Antigravity 2.39 user-input-step, agent-response f
   const respWrap = doc.createElement('div');
   const agentResp = doc.createElement('div');
   agentResp.setAttribute('data-testid', 'agent-response');
+  const progressMd = doc.createElement('div');
+  progressMd.setAttribute('data-markdown-root', 'true');
+  progressMd.textContent = '我先帮你查一下代理配置。';
+  const toolBox = doc.createElement('div');
+  toolBox.setAttribute('data-testid', 'tool-group-collapsible');
+  const toolNoiseMd = doc.createElement('div');
+  toolNoiseMd.setAttribute('data-markdown-root', 'true');
+  toolNoiseMd.textContent = 'NOISE_TOOL_OUTPUT_SHOULD_SKIP';
+  toolBox.appendChild(toolNoiseMd);
   const md = doc.createElement('div');
   md.setAttribute('data-markdown-root', 'true');
-  md.textContent = '已定位到路由规则触发了二次 DNS 解析。';
+  md.textContent = '已定位到路由规则触发了二次 DNS 解析。需要直接改配置吗？';
+  agentResp.appendChild(progressMd);
+  agentResp.appendChild(toolBox);
   agentResp.appendChild(md);
 
   const actionRow = doc.createElement('div');
@@ -380,6 +391,8 @@ test('client-ui supports real Antigravity 2.39 user-input-step, agent-response f
     assert.equal(capturedParams.turns.length, 1);
     assert.match(capturedParams.turns[0].user, /代理延迟/);
     assert.match(capturedParams.turns[0].assistant, /DNS 解析/);
+    assert.match(capturedParams.turns[0].assistant, /需要直接改配置吗/);
+    assert.equal(capturedParams.turns[0].assistant.includes('NOISE_TOOL_OUTPUT_SHOULD_SKIP'), false);
     assert.deepEqual([...capturedParams.excludeTexts], ['请帮我直接修改配置文件']);
 
     const row = doc.querySelector('[data-testid="ptmod-followup-row"]');

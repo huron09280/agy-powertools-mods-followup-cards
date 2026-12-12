@@ -1,6 +1,6 @@
 {
   "name": "agy-powertools-mods-followup-cards",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "type": "module",
   "description": "Agy Powertools 伴生插件：在每轮回复下方展示 3 枚原生无边框追问建议卡片，支持左对齐悬停预览与点击填入。",
