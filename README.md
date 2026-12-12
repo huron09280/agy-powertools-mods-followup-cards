@@ -43,7 +43,7 @@ cd agy-powertools-mods-followup-cards
 - **本地读写路径**：
   - 写入插件自身目录 `~/.gemini/config/plugins/agy-powertools-mods-followup-cards/` 与 `~/.gemini/config/config.json` 中仅本插件的启用项；
   - 写入私有配置 `~/.gemini/antigravity/plugin_data/agy-powertools-mods-followup-cards/config.json`（权限 `0600`）；
-  - 可选**只读**读取 `~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json` 的非敏感供应商元数据（接口地址、协议、模型名），**绝不读取或访问 Powertools 存放在系统钥匙串中的 API Key 或 OAuth 凭据**；
+  - 可选**只读**读取 `~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json` 的非敏感供应商元数据（接口地址、协议、模型名），以及在用户开启「自动跟随 Powertools 意图预测模型」时只读读取 `agy-powertools/settings.json` 中的模型选择字段（`betaAiPredictModel` / `betaAiModel` / `betaAiPredictEffort`），**绝不读取或访问 Powertools 存放在系统钥匙串中的 API Key 或 OAuth 凭据**；
   - 只读读取 Antigravity 的 `DevToolsActivePort` 以通过本地回环 CDP 挂载卡片界面。
 - **组件注册**：仅注册 1 个独立 Sidecar（`sidecars/followup-cards`），不注册 MCP Server，不注册 Hook。
 - **外网请求**：仅在生成追问建议或点击测试连接时向**用户自行配置的模型 API 端点**发送 HTTPS/HTTP 请求；零遥测、零静默远程下载。

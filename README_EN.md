@@ -44,7 +44,7 @@ Designed strictly according to the [Agy Powertools Companion Plugin Guide](https
 - **Side-by-side coexistence**: Installed into `~/.gemini/config/plugins/agy-powertools-mods-followup-cards/`. Never modifies `agy-powertools/`, `app.asar`, or Antigravity binaries.
 - **Local filesystem access**:
   - Writes only its own plugin directory, its own `plugins["agy-powertools-mods-followup-cards"]` entry in `~/.gemini/config/config.json`, and its private config at `~/.gemini/antigravity/plugin_data/agy-powertools-mods-followup-cards/config.json` (file mode `0600`).
-  - Optionally reads non-secret provider metadata (`name`, `protocol`, `baseUrl`, `models`) read-only from `~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json`. **Never accesses OS keyrings, Powertools credentials, or OAuth refresh tokens.**
+  - Optionally reads non-secret provider metadata (`name`, `protocol`, `baseUrl`, `models`) read-only from `~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json`, and when "Follow Powertools intent prediction model" is enabled, reads only the non-secret model selection fields (`betaAiPredictModel`, `betaAiModel`, `betaAiPredictEffort`) from `agy-powertools/settings.json` read-only. **Never accesses OS keyrings, Powertools credentials, or OAuth refresh tokens.**
   - Reads Antigravity's `DevToolsActivePort` read-only to attach over loopback CDP.
 - **Registered components**: Registers 1 Sidecar (`sidecars/followup-cards`) with an auxiliary settings web UI. Registers no MCP server and no hooks.
 - **Network requests**: Sends outbound requests only to the user-configured LLM API endpoint on generation or connection test. Zero telemetry and zero remote code downloads.

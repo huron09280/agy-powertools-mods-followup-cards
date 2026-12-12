@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import {
   createConfigStore,
   normalizeBaseUrl,
+  readPowertoolsPredictModelRef,
   readPowertoolsProviderMetadata,
   resolveEffectiveApiKey,
+  resolveEffectiveRuntimeConfig,
   toPublicConfig
 } from '../lib/config-store.mjs';
 
@@ -97,6 +99,61 @@ test('readPowertoolsProviderMetadata imports only non-secret fields read-only', 
     assert.equal(list[0].name, 'DeepSeek');
     assert.deepEqual(list[0].models, ['deepseek-chat', 'deepseek-reasoner']);
     assert.equal('apiKey' in list[0], false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('syncPowertoolsPredictModel follows Powertools predict model read-only and blocks cross-origin key forwarding', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ptmod-sync-'));
+  try {
+    const providersPath = join(dir, 'ai-providers.json');
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(providersPath, JSON.stringify({
+      providers: [
+        { id: 'prov_a', name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425', apiKey: 'never-read' },
+        { id: 'prov_b', name: 'Other', protocol: 'openai', baseUrl: 'https://other.example.com/v1' }
+      ]
+    }));
+    writeFileSync(settingsPath, JSON.stringify({
+      betaAiModel: 'prov_a::auto/deepseek-v4-pro',
+      betaAiPredictModel: 'prov_a::auto/deepseek-v4.1-flash',
+      betaAiPredictEffort: 'high'
+    }));
+
+    const ref = readPowertoolsPredictModelRef({ settingsPath, providersPath });
+    assert.equal(ref.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(ref.reasoningEffort, 'high');
+    assert.equal(ref.baseUrl, 'http://127.0.0.1:3425');
+
+    // Same origin preserves local saved key and follows model switch immediately
+    const sameOrigin = resolveEffectiveRuntimeConfig({
+      enabled: true,
+      syncPowertoolsPredictModel: true,
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425',
+      model: 'auto/deepseek-v4-pro',
+      apiKey: 'local-key-1234'
+    }, { env: {}, settingsPath, providersPath });
+    assert.equal(sameOrigin.config.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(sameOrigin.config.reasoningEffort, 'high');
+    assert.equal(sameOrigin.config.syncedFromPowertools, true);
+    assert.equal(sameOrigin.apiKey, 'local-key-1234');
+
+    // Switching Powertools to a different remote origin MUST NOT forward the old saved key
+    writeFileSync(settingsPath, JSON.stringify({
+      betaAiPredictModel: 'prov_b::remote-model'
+    }));
+    const crossOrigin = resolveEffectiveRuntimeConfig({
+      enabled: true,
+      syncPowertoolsPredictModel: true,
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425',
+      model: 'auto/deepseek-v4-pro',
+      apiKey: 'local-key-1234'
+    }, { env: {}, settingsPath, providersPath });
+    assert.equal(crossOrigin.config.model, 'remote-model');
+    assert.equal(crossOrigin.apiKey, '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

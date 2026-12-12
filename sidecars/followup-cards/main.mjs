@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { modPaths } from '../../lib/paths.mjs';
-import { createConfigStore } from '../../lib/config-store.mjs';
+import { createConfigStore, resolveEffectiveRuntimeConfig } from '../../lib/config-store.mjs';
 import { createCardsGenerator } from '../../lib/cards-generator.mjs';
 import { startCdpHost } from '../../lib/cdp-host.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-web-ui.mjs';
@@ -22,13 +22,19 @@ export async function startFollowupCardsSidecar({
   const paths = modPaths(home);
   const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const configStore = createConfigStore(paths.configPath);
-  const bootCfg = configStore.get();
-  onLog(`Loaded v${version} (enabled=${bootCfg.enabled}, model=${bootCfg.model || 'unset'}, triggerMode=${bootCfg.triggerMode})`);
+  const { config: bootCfg } = resolveEffectiveRuntimeConfig(configStore.get(), {
+    env,
+    settingsPath: paths.powertoolsSettingsPath,
+    providersPath: paths.powertoolsProvidersPath
+  });
+  onLog(`Loaded v${version} (enabled=${bootCfg.enabled}, model=${bootCfg.model || 'unset'}, synced=${bootCfg.syncedFromPowertools}, triggerMode=${bootCfg.triggerMode})`);
   const generator = createCardsGenerator({ maxCache: 64 });
 
   const cdpHost = startCdpHost({
     configStore,
     generator,
+    powertoolsSettingsPath: paths.powertoolsSettingsPath,
+    powertoolsProvidersPath: paths.powertoolsProvidersPath,
     env,
     onLog
   });
@@ -41,6 +47,7 @@ export async function startFollowupCardsSidecar({
       generator.clear();
       await cdpHost.broadcastConfigUpdate();
     },
+    powertoolsSettingsPath: paths.powertoolsSettingsPath,
     powertoolsProvidersPath: paths.powertoolsProvidersPath,
     env
   }).catch(() => async () => {});
