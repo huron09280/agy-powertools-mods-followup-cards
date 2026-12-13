@@ -31,6 +31,7 @@ export async function startFollowupCardsSidecar({
   const generator = createCardsGenerator({ maxCache: 64 });
 
   const cdpHost = startCdpHost({
+    version,
     configStore,
     generator,
     powertoolsSettingsPath: paths.powertoolsSettingsPath,

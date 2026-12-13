@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isAntigravityHubTarget } from '../lib/cdp-host.mjs';
+import { isAntigravityHubTarget, shouldHealProbe } from '../lib/cdp-host.mjs';
 
 test('isAntigravityHubTarget accepts both http and https loopback Antigravity hub pages and rejects others', () => {
   const ws = 'ws://127.0.0.1:53082/devtools/page/ABC';
@@ -47,4 +47,42 @@ test('isAntigravityHubTarget accepts both http and https loopback Antigravity hu
     title: 'Antigravity',
     webSocketDebuggerUrl: ws
   }), false);
+});
+
+test('shouldHealProbe accurately classifies loading, missing binding, unhealthy client, version mismatch, and healthy states', () => {
+  assert.deepEqual(shouldHealProbe(null, '1.0.8'), {
+    heal: true,
+    rebind: true,
+    reason: 'invalid-probe'
+  });
+
+  assert.deepEqual(shouldHealProbe({ readyState: 'loading', hasBinding: false, alive: false, version: '' }, '1.0.8'), {
+    heal: false,
+    rebind: false,
+    reason: 'loading'
+  });
+
+  assert.deepEqual(shouldHealProbe({ readyState: 'complete', hasBinding: false, alive: true, version: '1.0.8' }, '1.0.8'), {
+    heal: true,
+    rebind: true,
+    reason: 'missing-binding'
+  });
+
+  assert.deepEqual(shouldHealProbe({ readyState: 'complete', hasBinding: true, alive: false, version: '1.0.8' }, '1.0.8'), {
+    heal: true,
+    rebind: false,
+    reason: 'unhealthy-client'
+  });
+
+  assert.deepEqual(shouldHealProbe({ readyState: 'complete', hasBinding: true, alive: true, version: '1.0.7' }, '1.0.8'), {
+    heal: true,
+    rebind: false,
+    reason: 'version-mismatch'
+  });
+
+  assert.deepEqual(shouldHealProbe({ readyState: 'complete', hasBinding: true, alive: true, version: '1.0.8' }, '1.0.8'), {
+    heal: false,
+    rebind: false,
+    reason: 'healthy'
+  });
 });

@@ -526,3 +526,211 @@ test('client-ui preserves completion trigger when reply footer mounts one tick a
     controller.dispose();
   }
 });
+
+test('client-ui self-heals from document_start (null head/body) and removed style, and matches package.json version', async () => {
+  const { doc, MiniElement } = createMiniDom();
+  const realHead = doc.head;
+  const realBody = doc.body;
+  doc.head = null;
+  doc.body = null;
+  doc.readyState = 'loading';
+  doc.getElementById = id => {
+    const stack = [doc.head, doc.body].filter(Boolean);
+    while (stack.length) {
+      const n = stack.pop();
+      if (n.id === id) return n;
+      for (const c of n.children) stack.push(c);
+    }
+    return null;
+  };
+
+  const observed = [];
+  let disconnects = 0;
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe(target) { observed.push(target); }
+    disconnect() { disconnects++; }
+  }
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-boot', search: '' },
+    addEventListener() {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController,
+    MutationObserver: FakeMutationObserver
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request() {
+      return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+    }
+  });
+
+  try {
+    assert.equal(controller.version, pkg.version, 'CLIENT_VERSION must match package.json version');
+    assert.equal(controller.isHealthy(), false, 'must report unhealthy while head/body do not exist yet');
+    assert.equal(observed.length, 0);
+
+    // DOM becomes ready after document_start
+    doc.head = realHead;
+    doc.body = realBody;
+    doc.readyState = 'interactive';
+    doc.dispatchDoc('DOMContentLoaded');
+
+    assert.ok(doc.getElementById('ptmod-followup-style'), 'style must mount once DOM is ready');
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0], realBody);
+    assert.equal(controller.isHealthy(), true);
+
+    // If Antigravity/React ever removes our style tag, next sync self-heals it
+    doc.getElementById('ptmod-followup-style').remove();
+    assert.equal(controller.isHealthy(), false);
+    controller.sync();
+    assert.ok(doc.getElementById('ptmod-followup-style'));
+    assert.equal(controller.isHealthy(), true);
+
+    // If document.body is replaced, sync disconnects old observer and attaches to new body
+    const nextBody = new MiniElement('body');
+    doc.body = nextBody;
+    assert.equal(controller.isHealthy(), false);
+    controller.sync();
+    assert.equal(disconnects, 1);
+    assert.equal(observed[observed.length - 1], nextBody);
+    assert.equal(controller.isHealthy(), true);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui resolves conversationId on Antigravity 2.40 /onboarding redirect & React fiber and detects input-cancel-button', async () => {
+  const { doc } = createMiniDom();
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const userStep = doc.createElement('div');
+  userStep.setAttribute('data-testid', 'user-input-step');
+  userStep.textContent = '继续排查';
+
+  const respWrap = doc.createElement('div');
+  const agentResp = doc.createElement('div');
+  agentResp.setAttribute('data-testid', 'agent-response');
+  agentResp.textContent = '已完成检查。';
+  const actionRow = doc.createElement('div');
+  actionRow.style.display = 'flex';
+  const copyBtn = doc.createElement('button');
+  copyBtn.setAttribute('aria-label', 'Copy');
+  actionRow.appendChild(copyBtn);
+  respWrap.appendChild(agentResp);
+  respWrap.appendChild(actionRow);
+
+  const inputBox = doc.createElement('div');
+  inputBox.setAttribute('data-testid', 'agent-input-box');
+  const composer = doc.createElement('div');
+  composer.setAttribute('contenteditable', 'true');
+  const cancelBtn = doc.createElement('button');
+  cancelBtn.setAttribute('data-testid', 'input-cancel-button');
+  cancelBtn.setAttribute('aria-label', 'Cancel (⌃C)');
+  inputBox.appendChild(composer);
+  inputBox.appendChild(cancelBtn);
+
+  view.appendChild(userStep);
+  view.appendChild(respWrap);
+  view.appendChild(inputBox);
+  doc.body.appendChild(view);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: {
+      pathname: '/onboarding',
+      search: '?login=true&redirect=%2Fc%2Fconv-redirect-240%3Fproject%3Doutside-of-project'
+    },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  const seenConvIds = [];
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method, params) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        seenConvIds.push(params.conversationId);
+        return {
+          ok: true,
+          suggestions: [
+            { title: '验证修复', prompt: '现在帮我验证修复效果' },
+            { title: '查看日志', prompt: '看一下最新运行日志' },
+            { title: '发布版本', prompt: '发布最新修复版本' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Running state detected via Antigravity 2.40 input-cancel-button -> does not mount chips yet
+    controller.sync();
+    assert.equal(seenConvIds.length, 0);
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null);
+
+    // 2. When input-cancel-button disappears, completion triggers using ?redirect=/c/... fallback
+    cancelBtn.remove();
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(seenConvIds, ['conv-redirect-240']);
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+
+    // 3. When React fiber exposes an active conversationId (e.g. switched chat while URL stayed on /onboarding),
+    //    fiber conversationId takes priority over stale ?redirect=
+    inputBox.__reactFiber$test = {
+      memoizedProps: {},
+      return: { memoizedProps: { conversationId: 'conv-fiber-240' } }
+    };
+    await controller.triggerGenerate({ force: false });
+    assert.deepEqual(seenConvIds, ['conv-redirect-240', 'conv-fiber-240']);
+  } finally {
+    controller.dispose();
+  }
+});
