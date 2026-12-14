@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-followup-cards",
   "displayName": "追问建议卡片",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "author": "huron09280",
   "description": "在每轮 Antigravity 回复下方展示 3 枚原生无边框追问建议卡片，悬停查看左对齐完整预览，点击直接填入输入框。"
 }

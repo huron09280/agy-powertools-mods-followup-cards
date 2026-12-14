@@ -5,7 +5,8 @@ import {
   buildConversationSummary,
   createCardsGenerator,
   detectConversationLanguage,
-  parseFollowupCards
+  parseFollowupCards,
+  parseFollowupResponse
 } from '../lib/cards-generator.mjs';
 
 test('parseFollowupCards parses JSON array, deduplicates excludes and near-duplicates, and redacts secrets', () => {
@@ -123,4 +124,109 @@ test('parseFollowupCards strips leading <think> reasoning tags before JSON', () 
   const cards = parseFollowupCards(raw, { maxCards: 3 });
   assert.equal(cards.length, 3);
   assert.equal(cards[0].title, '执行方案A');
+});
+
+test('parseFollowupResponse parses goal-driven JSON object with goal, problem, and suggestions', () => {
+  const raw = '<think>先归纳目标</think>\n```json\n' + JSON.stringify({
+    goal: '拿到各门店毛利率汇总表',
+    problem: '刚修完空行报错，尚未导出总表',
+    suggestions: [
+      { title: '继续生成总表', prompt: '继续跑汇总脚本把毛利率总表生成出来' },
+      { title: '检查输出文件', prompt: '先检查一下刚刚修复后的中间文件有没有异常' },
+      { title: '按老板模板排版', prompt: '顺便把汇总表按发给老板的格式调整一下' }
+    ]
+  }) + '\n```';
+
+  const parsed = parseFollowupResponse(raw, { maxCards: 3 });
+  assert.equal(parsed.goal, '拿到各门店毛利率汇总表');
+  assert.equal(parsed.problem, '刚修完空行报错，尚未导出总表');
+  assert.equal(parsed.suggestions.length, 3);
+  assert.equal(parsed.suggestions[0].title, '继续生成总表');
+});
+
+test('createCardsGenerator adaptively routes 1-turn to direct mode and multi-turn to goal-driven mode', async () => {
+  const seenPrompts = [];
+  const gen = createCardsGenerator({
+    async complete({ systemPrompt, userPrompt }) {
+      seenPrompts.push({ systemPrompt, userPrompt });
+      const isGoalDriven = systemPrompt.includes('"goal"');
+      if (isGoalDriven) {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            goal: '发布 v1.0.9 并验证生效',
+            problem: '单测已通过，待本地重装和发版',
+            suggestions: [
+              { title: '重装并热重载', prompt: '现在帮我重装到本机并确认热重载日志' },
+              { title: '推送打标签', prompt: '直接提交代码并发布 v1.0.9 Release' },
+              { title: '先看改动清单', prompt: '发版前先给我看一下这次改了哪些文件' }
+            ]
+          })
+        };
+      }
+      return {
+        ok: true,
+        text: JSON.stringify([
+          { title: '停用旧插件', prompt: '直接把旧插件关掉吧' },
+          { title: '只关冲突项', prompt: '保留旧插件，只关闭冲突开关' },
+          { title: '看冲突明细', prompt: '先列一下具体有哪些功能冲突' }
+        ])
+      };
+    }
+  });
+
+  const cfg = { protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', model: 'm1', language: 'zh-CN' };
+
+  // 1-turn chat -> fast direct mode
+  const single = await gen.generate({
+    conversationId: 'conv-single',
+    turnId: 't-1',
+    turns: [{ user: '这两个插件有冲突吗？', assistant: '有两处重复，建议停用旧插件或只关冲突开关。' }],
+    firstUserGoal: '这两个插件有冲突吗？',
+    totalTurns: 1,
+    config: cfg,
+    apiKey: ''
+  });
+  assert.equal(single.ok, true);
+  assert.equal(single.mode, 'direct');
+  assert.equal(single.suggestions.length, 3);
+  assert.equal(seenPrompts[0].systemPrompt.includes('"goal"'), false);
+
+  // Multi-turn chat -> goal-driven mode with distinct firstUserGoal forwarded
+  const multiArgs = {
+    conversationId: 'conv-multi',
+    turnId: 't-4',
+    turns: [
+      { user: '先修一下单测', assistant: '已修完并全部通过。' },
+      { user: '版本号改好了吗', assistant: '版本号已经全部升级到 1.0.9。' }
+    ],
+    firstUserGoal: '帮我升级插件到 v1.0.9 并发布热重载生效',
+    totalTurns: 4,
+    config: cfg,
+    apiKey: ''
+  };
+  const multi = await gen.generate(multiArgs);
+  assert.equal(multi.ok, true);
+  assert.equal(multi.cached, false);
+  assert.equal(multi.mode, 'goal-driven');
+  assert.equal(multi.goal, '发布 v1.0.9 并验证生效');
+  assert.equal(multi.problem, '单测已通过，待本地重装和发版');
+  assert.match(seenPrompts[1].userPrompt, /帮我升级插件到 v1\.0\.9 并发布热重载生效/);
+
+  // Cached hit preserves goal/problem/mode
+  const cachedMulti = await gen.generate(multiArgs);
+  assert.equal(cachedMulti.ok, true);
+  assert.equal(cachedMulti.cached, true);
+  assert.equal(cachedMulti.mode, 'goal-driven');
+  assert.equal(cachedMulti.goal, '发布 v1.0.9 并验证生效');
+  assert.equal(seenPrompts.length, 2);
+
+  // Different firstUserGoal busts cache key
+  const changedGoal = await gen.generate({
+    ...multiArgs,
+    firstUserGoal: '另外先整理一份中英文更新日志'
+  });
+  assert.equal(changedGoal.ok, true);
+  assert.equal(changedGoal.cached, false);
+  assert.equal(seenPrompts.length, 3);
 });

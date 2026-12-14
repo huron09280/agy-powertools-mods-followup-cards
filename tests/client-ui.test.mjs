@@ -734,3 +734,109 @@ test('client-ui resolves conversationId on Antigravity 2.40 /onboarding redirect
     controller.dispose();
   }
 });
+
+test('client-ui forwards firstUserGoal and totalTurns across >3 turns while keeping recent 3-turn window', async () => {
+  const { doc } = createMiniDom();
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const pairs = [
+    ['第一轮：请帮我生成给老板看的毛利率汇总表', '好的，我先检查原始表格。'],
+    ['第二轮：先修复空行报错', '空行报错已经修复。'],
+    ['第三轮：把负数校验也加上', '已加上负数校验。'],
+    ['第四轮：重跑脚本看看', '脚本跑完了，18 个文件全部校验通过。']
+  ];
+
+  for (let i = 0; i < pairs.length; i++) {
+    const userStep = doc.createElement('div');
+    userStep.setAttribute('data-testid', 'user-input-step');
+    const userBubble = doc.createElement('div');
+    userBubble.setAttribute('data-testid', 'user-message-bubble');
+    userBubble.textContent = pairs[i][0];
+    userStep.appendChild(userBubble);
+
+    const respWrap = doc.createElement('div');
+    const agentResp = doc.createElement('div');
+    agentResp.setAttribute('data-testid', 'agent-response');
+    const md = doc.createElement('div');
+    md.setAttribute('data-markdown-root', 'true');
+    md.textContent = pairs[i][1];
+    agentResp.appendChild(md);
+    respWrap.appendChild(agentResp);
+
+    if (i === pairs.length - 1) {
+      const actionRow = doc.createElement('div');
+      actionRow.style.display = 'flex';
+      const copyBtn = doc.createElement('button');
+      copyBtn.setAttribute('aria-label', '复制');
+      actionRow.appendChild(copyBtn);
+      respWrap.appendChild(actionRow);
+    }
+
+    view.appendChild(userStep);
+    view.appendChild(respWrap);
+  }
+  doc.body.appendChild(view);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-4-turns' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let captured = null;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    getPathname: () => '/c/conv-4-turns',
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method, params) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        captured = params;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '继续生成汇总表', prompt: '继续生成各门店毛利率汇总表' },
+            { title: '调整汇报格式', prompt: '按给老板看的格式排版一下' },
+            { title: '核对异常行', prompt: '列出刚才跳过或修正的行' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    await controller.triggerGenerate({ force: false });
+    assert.ok(captured, 'followup.generate should be called');
+    assert.equal(captured.turns.length, 3, 'should keep recent 3-turn window');
+    assert.equal(captured.totalTurns, 4, 'should report total visible turns');
+    assert.equal(captured.firstUserGoal, '第一轮：请帮我生成给老板看的毛利率汇总表');
+    assert.match(captured.turns[0].user, /第二轮/);
+  } finally {
+    controller.dispose();
+  }
+});
