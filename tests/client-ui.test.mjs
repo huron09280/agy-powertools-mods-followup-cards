@@ -1243,3 +1243,197 @@ test('client-ui drops in-flight followup.generate result if conversation becomes
     controller.dispose();
   }
 });
+
+test('client-ui Layer 3 allows Side Question even when parent has notFullyIdle, tracks nested grandchild subagents, and ignores stale notFullyIdle on non-idle status', async () => {
+  const { doc } = createMiniDom();
+  const { inputBox } = createAgyCompletedConversationDom(doc);
+
+  let summaries = {
+    'conv-sq': { status: 1, notFullyIdle: true },
+    'side-q-btw': { status: 2, baseTrajectoryIdentifier: { identifier: { value: 'conv-sq' } } }
+  };
+  inputBox.__reactFiber$test = {
+    memoizedProps: {},
+    return: {
+      memoizedProps: {
+        value: {
+          store: {
+            getState: () => ({ trajectorySummaries: { summaries } })
+          }
+        }
+      }
+    }
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-sq' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '核对侧边问', prompt: '确认侧边追问不阻塞主卡片' },
+            { title: '继续开发', prompt: '继续完成下一步开发' },
+            { title: '运行测试', prompt: '跑一遍全量测试' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Parent has notFullyIdle:true ONLY because of an active Side Question -> must NOT block
+    await controller.triggerGenerate({ force: false });
+    assert.equal(genCount, 1, 'Side Question with parent notFullyIdle must not block cards');
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+
+    // 2. Transitive grandchild subagent (without rootConversationId) IS active -> must block
+    summaries = {
+      'conv-sq': { status: 1, terminationReason: 1 },
+      'child-1': { status: 1, parentConversationId: 'conv-sq' },
+      'grandchild-1': { status: 2, parentConversationId: 'child-1' }
+    };
+    controller.sync();
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'active grandchild subagent must suppress chips');
+
+    // 3. Stale notFullyIdle on error/terminated status (status: 5) must NOT keep chat busy forever
+    summaries = {
+      'conv-sq': { status: 5, notFullyIdle: true }
+    };
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'), 'stale notFullyIdle on status=5 must not stick busy');
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui Layer 4 ignores tool outputs inside agent-response, avoids reflow on non-matching nodes, and blocks force:true consistently when busy', async () => {
+  const { doc } = createMiniDom();
+  const { view, respWrap } = createAgyCompletedConversationDom(doc);
+
+  // Add a non-markdown tool output inside agent-response mentioning running tasks
+  const agentResp = respWrap.querySelector('[data-testid="agent-response"]');
+  const toolStep = doc.createElement('div');
+  toolStep.setAttribute('data-testid', 'tool-group-collapsible');
+  const toolLog = doc.createElement('pre');
+  toolLog.textContent = 'Command output: 2 tasks running / 1 个任务运行中';
+  toolStep.appendChild(toolLog);
+  agentResp.appendChild(toolStep);
+
+  // Add unrelated non-matching chrome nodes under view to verify Layer 4 doesn't call getComputedStyle on them
+  const chromeBox = doc.createElement('div');
+  chromeBox.setAttribute('data-testid', 'unrelated-chrome');
+  for (let i = 0; i < 10; i++) {
+    const label = doc.createElement('span');
+    label.textContent = `status item ${i}`;
+    chromeBox.appendChild(label);
+  }
+  view.appendChild(chromeBox);
+
+  let chromeStyleReads = 0;
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-dom-perf' },
+    addEventListener() {},
+    getComputedStyle: el => {
+      if (el?.closest?.('[data-testid="unrelated-chrome"]')) chromeStyleReads++;
+      return {
+        display: el.style?.display || 'block',
+        flexDirection: 'row',
+        visibility: 'visible',
+        opacity: '1'
+      };
+    },
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '检查性能', prompt: '确认空闲同步不触发样式回流' },
+            { title: '验证工具块', prompt: '确认工具日志不会误判忙碌' },
+            { title: '发布版本', prompt: '准备发布 v1.0.10' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Tool log text inside agent-response must NOT block, and non-matching chrome nodes must NOT trigger getComputedStyle
+    await controller.triggerGenerate({ force: false });
+    assert.equal(genCount, 1, 'tool output inside agent-response must not block');
+    assert.equal(chromeStyleReads, 0, 'Layer 4 must not call getComputedStyle on non-matching DOM nodes');
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+
+    // 2. When a real visible status pill is mounted, even force:true must be blocked at entry (zero wasted LLM call)
+    const statusPill = doc.createElement('div');
+    statusPill.setAttribute('data-testid', 'background-tasks-pill');
+    statusPill.textContent = '1 个任务运行中';
+    view.appendChild(statusPill);
+    await controller.triggerGenerate({ force: true });
+    assert.equal(genCount, 1, 'force:true must not waste an LLM call while conversation is busy');
+  } finally {
+    controller.dispose();
+  }
+});
