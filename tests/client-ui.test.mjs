@@ -840,3 +840,406 @@ test('client-ui forwards firstUserGoal and totalTurns across >3 turns while keep
     controller.dispose();
   }
 });
+
+function createAgyCompletedConversationDom(doc, { userText = '执行后台分析', assistantText = '已启动分析任务。' } = {}) {
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+
+  const userStep = doc.createElement('div');
+  userStep.setAttribute('data-testid', 'user-input-step');
+  const userBubble = doc.createElement('div');
+  userBubble.setAttribute('data-testid', 'user-message-bubble');
+  userBubble.textContent = userText;
+  userStep.appendChild(userBubble);
+
+  const respWrap = doc.createElement('div');
+  const agentResp = doc.createElement('div');
+  agentResp.setAttribute('data-testid', 'agent-response');
+  const md = doc.createElement('div');
+  md.setAttribute('data-markdown-root', 'true');
+  md.textContent = assistantText;
+  agentResp.appendChild(md);
+
+  const actionRow = doc.createElement('div');
+  actionRow.style.display = 'flex';
+  const copyBtn = doc.createElement('button');
+  copyBtn.setAttribute('aria-label', 'Copy');
+  actionRow.appendChild(copyBtn);
+
+  respWrap.appendChild(agentResp);
+  respWrap.appendChild(actionRow);
+
+  const inputBox = doc.createElement('div');
+  inputBox.setAttribute('data-testid', 'agent-input-box');
+  const composer = doc.createElement('div');
+  composer.setAttribute('contenteditable', 'true');
+  inputBox.appendChild(composer);
+
+  view.appendChild(userStep);
+  view.appendChild(respWrap);
+  view.appendChild(inputBox);
+  doc.body.appendChild(view);
+  return { view, userBubble, md, respWrap, actionRow, inputBox, composer };
+}
+
+test('client-ui suppresses trigger while __agyNativeAdapter executionState is busy and wakes once via busyPollTimer when idle', async () => {
+  const { doc } = createMiniDom();
+  createAgyCompletedConversationDom(doc);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-adapter-busy' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  let execState = {
+    conversationId: 'conv-adapter-busy',
+    status: 1,
+    notFullyIdle: true,
+    activeSubagents: [{ title: 'Worker 1', status: 'running' }]
+  };
+
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    __agyNativeAdapter: {
+      executionState: cid => (cid === 'conv-adapter-busy' ? execState : null)
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = nextIntervalId++;
+      intervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval: id => {
+      intervals.delete(id);
+    },
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '查看子任务结果', prompt: '汇总刚才子任务的执行结果' },
+            { title: '继续下一步', prompt: '根据结果继续下一步修改' },
+            { title: '运行测试', prompt: '跑一遍测试确认没有回归' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // Busy via adapter -> suppresses trigger and starts 1000ms busyPollTimer
+    controller.sync();
+    await controller.triggerGenerate({ force: false });
+    assert.equal(genCount, 0);
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null);
+    const busyPolls = [...intervals.values()].filter(i => i.ms === 1000);
+    assert.equal(busyPolls.length, 1, 'must start 1000ms busyPollTimer while busy');
+
+    // Flip adapter state to idle without any DOM mutation -> busyPollTimer wakes sync() and triggers ONCE
+    execState = { conversationId: 'conv-adapter-busy', status: 1, terminationReason: 1 };
+    busyPolls[0].fn();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1, 'should trigger generation once after busy -> idle');
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+    assert.equal([...intervals.values()].filter(i => i.ms === 1000).length, 0, 'busyPollTimer must be cleared once idle');
+
+    // Subsequent syncs while idle must NOT re-trigger
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui Fiber/Redux fallback blocks on notFullyIdle and active child, ignores Side Question (trajectoryType 22), and triggers once on completion', async () => {
+  const { doc } = createMiniDom();
+  const { inputBox } = createAgyCompletedConversationDom(doc);
+
+  let summaries = {
+    'conv-redux': { status: 1, notFullyIdle: true },
+    'child-worker': { status: 2, parentConversationId: 'conv-redux' }
+  };
+  inputBox.__reactFiber$test = {
+    memoizedProps: {},
+    return: {
+      tag: 10,
+      memoizedProps: {
+        value: {
+          store: {
+            getState: () => ({ trajectorySummaries: { summaries } })
+          }
+        }
+      }
+    }
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-redux' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '确认改动', prompt: '确认一下改动是否完整' },
+            { title: '查看差异', prompt: '看一下 git diff' },
+            { title: '执行回归', prompt: '跑一次全量回归测试' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Parent notFullyIdle + active child -> blocked
+    controller.sync();
+    assert.equal(genCount, 0);
+
+    // 2. Parent idle, but non-side-question child still running -> still blocked
+    summaries = {
+      'conv-redux': { status: 1, terminationReason: 1 },
+      'child-worker': { status: 2, rootConversationId: 'conv-redux' }
+    };
+    controller.sync();
+    assert.equal(genCount, 0);
+
+    // 3. Real child finishes; only a Side Question (trajectoryType: 22) is running -> ignored, triggers ONCE
+    summaries = {
+      'conv-redux': { status: 1, terminationReason: 1 },
+      'child-worker': { status: 1, terminationReason: 1, rootConversationId: 'conv-redux' },
+      'side-q-1': { status: 2, trajectoryType: 22, parentConversationId: 'conv-redux' }
+    };
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1, 'should ignore Side Question and trigger once after real child finishes');
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+
+    // 4. Another sync does not re-trigger
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui scoped DOM fallback blocks on running-task status outside message content but ignores text inside markdown/user bubbles', async () => {
+  const { doc } = createMiniDom();
+  const { view } = createAgyCompletedConversationDom(doc, {
+    userText: '为什么提示 2 tasks running 和 1 个任务运行中？',
+    assistantText: '当后台还有 2 tasks running 或 1 个任务运行中 时会等待完成。'
+  });
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-dom-scope' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '继续检查', prompt: '继续检查其他状态栏文案' },
+            { title: '补充测试', prompt: '补一个中英文状态栏测试' },
+            { title: '同步插件', prompt: '同步到已安装插件目录' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Running-task text inside user-message-bubble and data-markdown-root must NOT block
+    await controller.triggerGenerate({ force: false });
+    assert.equal(genCount, 1, 'text inside user bubble or markdown must not block');
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+
+    // 2. Visible Chinese status banner outside message content blocks and removes chips
+    const statusPill = doc.createElement('div');
+    statusPill.setAttribute('data-testid', 'background-tasks-pill');
+    statusPill.textContent = '1 个任务运行中';
+    view.appendChild(statusPill);
+    controller.sync();
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'Chinese running-task pill must suppress chips');
+
+    // 3. English status banner also blocks
+    statusPill.textContent = '2 tasks running';
+    controller.sync();
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'English running-task pill must suppress chips');
+
+    // 4. Removing status banner completes the turn (uses cached suggestions for same turnId, or triggers if uncached)
+    statusPill.remove();
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.ok(doc.querySelector('[data-testid="ptmod-followup-row"]'));
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui drops in-flight followup.generate result if conversation becomes busy before response arrives', async () => {
+  const { doc } = createMiniDom();
+  createAgyCompletedConversationDom(doc);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-inflight-race' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  let execState = { conversationId: 'conv-inflight-race', status: 1, terminationReason: 1 };
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    __agyNativeAdapter: {
+      executionState: cid => (cid === 'conv-inflight-race' ? execState : null)
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let resolveGenerate = null;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        return new Promise(r => { resolveGenerate = r; });
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    const pending = controller.triggerGenerate({ force: false });
+    assert.ok(resolveGenerate, 'followup.generate request should be in flight');
+
+    // Conversation becomes busy before response arrives
+    execState = { conversationId: 'conv-inflight-race', status: 2 };
+    resolveGenerate({
+      ok: true,
+      suggestions: [
+        { title: '过时建议 1', prompt: '不应该渲染的过时建议 1' },
+        { title: '过时建议 2', prompt: '不应该渲染的过时建议 2' },
+        { title: '过时建议 3', prompt: '不应该渲染的过时建议 3' }
+      ]
+    });
+    await pending;
+
+    assert.equal(doc.querySelector('[data-testid="ptmod-followup-row"]'), null, 'stale cards must not render when busy');
+    assert.equal(controller.cacheSize(), 0, 'stale response must not be cached');
+  } finally {
+    controller.dispose();
+  }
+});
