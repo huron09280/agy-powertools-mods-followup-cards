@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { completeText, redactSecret } from '../lib/ai-client.mjs';
+import { completeText, redactSecret, testConnection } from '../lib/ai-client.mjs';
 
 function makeMockFetcher(handler) {
   return async (url, init) => {
@@ -87,4 +87,81 @@ test('completeText omits empty auth headers on loopback anthropic and gemini gat
   const g = await completeText({ protocol: 'gemini', baseUrl: 'http://localhost:8080', model: 'm2', apiKey: '', userPrompt: 'hi', fetcher });
   assert.equal(g.ok, true);
   assert.equal('x-goog-api-key' in seen[1], false);
+});
+
+test('completeText and testConnection omit temperature for anthropic protocol while keeping it for other protocols', async () => {
+  const seen = [];
+  const fetcher = makeMockFetcher((url, init) => {
+    seen.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith('/chat/completions')) {
+      return { body: { choices: [{ message: { content: 'OK' } }] } };
+    }
+    if (url.endsWith('/responses')) {
+      return { body: { output_text: 'OK' } };
+    }
+    if (url.endsWith('/v1/messages')) {
+      return { body: { content: [{ type: 'text', text: 'OK' }] } };
+    }
+    if (url.includes(':generateContent')) {
+      return { body: { candidates: [{ content: { parts: [{ text: 'OK' }] } }] } };
+    }
+    return { status: 404, body: 'not found' };
+  });
+
+  const aComplete = await completeText({
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    model: 'claude-sonnet-5-5',
+    apiKey: 'sk-ant-11112222',
+    userPrompt: 'hi',
+    temperature: 0.5,
+    fetcher
+  });
+  assert.equal(aComplete.ok, true);
+  assert.equal('temperature' in seen[0].body, false);
+
+  const aConn = await testConnection({
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    model: 'claude-sonnet-5-5',
+    apiKey: 'sk-ant-11112222'
+  }, { fetcher });
+  assert.equal(aConn.ok, true);
+  assert.equal('temperature' in seen[1].body, false);
+
+  const oComplete = await completeText({
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-111122223333',
+    userPrompt: 'hi',
+    temperature: 0.5,
+    fetcher
+  });
+  assert.equal(oComplete.ok, true);
+  assert.equal(seen[2].body.temperature, 0.5);
+
+  const rComplete = await completeText({
+    protocol: 'openai-responses',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'o4-mini',
+    apiKey: 'sk-111122223333',
+    userPrompt: 'hi',
+    temperature: 0.5,
+    fetcher
+  });
+  assert.equal(rComplete.ok, true);
+  assert.equal(seen[3].body.temperature, 0.5);
+
+  const gComplete = await completeText({
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    model: 'gemini-2.5-flash',
+    apiKey: 'AIzaTestKey1234567890',
+    userPrompt: 'hi',
+    temperature: 0.5,
+    fetcher
+  });
+  assert.equal(gComplete.ok, true);
+  assert.equal(seen[4].body.generationConfig.temperature, 0.5);
 });
