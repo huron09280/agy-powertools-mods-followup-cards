@@ -4,12 +4,14 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_CONFIG,
   createConfigStore,
   normalizeBaseUrl,
   readPowertoolsPredictModelRef,
   readPowertoolsProviderMetadata,
   resolveEffectiveApiKey,
   resolveEffectiveRuntimeConfig,
+  sanitizeConfigPatch,
   toPublicConfig
 } from '../lib/config-store.mjs';
 
@@ -157,4 +159,12 @@ test('syncPowertoolsPredictModel follows Powertools predict model read-only and 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('timeoutMs defaults to 45000 and allows up to 120000', () => {
+  assert.equal(DEFAULT_CONFIG.timeoutMs, 45000);
+  assert.equal(sanitizeConfigPatch({ timeoutMs: 120000 }).timeoutMs, 120000);
+  assert.equal(sanitizeConfigPatch({ timeoutMs: 3000 }).timeoutMs, 3000);
+  assert.throws(() => sanitizeConfigPatch({ timeoutMs: 120001 }), /timeoutMs/);
+  assert.throws(() => sanitizeConfigPatch({ timeoutMs: 2999 }), /timeoutMs/);
 });

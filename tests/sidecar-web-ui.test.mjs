@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import vm from 'node:vm';
 import { createConfigStore } from '../lib/config-store.mjs';
-import { startSidecarWebUi } from '../lib/sidecar-web-ui.mjs';
+import { renderSettingsHtml, startSidecarWebUi } from '../lib/sidecar-web-ui.mjs';
 
 test('sidecar web UI enforces token auth, hides raw API keys, and persists updates', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ptmod-web-'));
@@ -144,4 +145,147 @@ test('static security audit: zero innerHTML, outerHTML, insertAdjacentHTML, or e
     const src = readFileSync(resolve(rel), 'utf8');
     assert.equal(forbidden.test(src), false, `Forbidden DOM/eval pattern found in ${rel}`);
   }
+});
+
+test('POST /api/models enforces auth and same-origin key isolation and returns detected protocol and models', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ptmod-models-'));
+  const store = createConfigStore(join(dir, 'config.json'));
+  store.set({
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-openai-models-secret-123'
+  });
+
+  const seenAuth = [];
+  const close = await startSidecarWebUi({
+    port: 0,
+    token: 'tok-models',
+    version: '1.0.10',
+    configStore: store,
+    env: { __PTMOD_ALLOW_EPHEMERAL_PORT: '1' },
+    fetcher: async (url, init) => {
+      seenAuth.push({ url, auth: init.headers?.Authorization || '' });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          data: [
+            { id: 'codex/gpt-6.3-astra', native_endpoints: ['/v1/responses'], reasoning_levels: ['low', 'high'] }
+          ]
+        })
+      };
+    }
+  });
+  try {
+    const unauth = await fetch(`${close.origin}/api/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl: 'https://api.openai.com/v1' })
+    });
+    assert.equal(unauth.status, 401);
+
+    const cross = await fetch(`${close.origin}/api/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-models' },
+      body: JSON.stringify({ baseUrl: 'https://evil.example.com/v1' })
+    });
+    assert.equal(cross.status, 400);
+    assert.equal(seenAuth.length, 0);
+
+    const same = await fetch(`${close.origin}/api/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-models' },
+      body: JSON.stringify({ protocol: 'auto', baseUrl: 'https://api.openai.com/v1' })
+    });
+    assert.equal(same.status, 200);
+    const data = await same.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.protocol, 'openai');
+    assert.equal(data.models[0].protocol, 'openai-responses');
+    assert.deepEqual(data.models[0].reasoningLevels, ['low', 'high']);
+    assert.equal(seenAuth[0].auth, 'Bearer sk-openai-models-secret-123');
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/test honors per-request timeoutMs and reasoningEffort', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ptmod-test-opt-'));
+  const store = createConfigStore(join(dir, 'config.json'));
+  let seenBody = null;
+  const close = await startSidecarWebUi({
+    port: 0,
+    token: 'tok-test-opt',
+    version: '1.0.10',
+    configStore: store,
+    env: { __PTMOD_ALLOW_EPHEMERAL_PORT: '1' },
+    fetcher: async (_url, init) => {
+      seenBody = JSON.parse(init.body);
+      if (seenBody.model === 'rate-limited') {
+        return {
+          ok: false,
+          status: 429,
+          text: async () => JSON.stringify({ error: { message: 'Too many requests' } })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: 'OK' } }] })
+      };
+    }
+  });
+  try {
+    const okRes = await fetch(`${close.origin}/api/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-test-opt' },
+      body: JSON.stringify({
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        model: 'fast-model',
+        reasoningEffort: 'none',
+        timeoutMs: 15000
+      })
+    });
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.ok, true);
+    assert.equal(typeof okData.latencyMs, 'number');
+    assert.equal(seenBody.reasoning_effort, 'none');
+
+    const errRes = await fetch(`${close.origin}/api/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'tok-test-opt' },
+      body: JSON.stringify({
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        model: 'rate-limited',
+        timeoutMs: 5000
+      })
+    });
+    assert.equal(errRes.status, 400);
+    const errData = await errRes.json();
+    assert.equal(errData.code, 'http-429');
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('renderSettingsHtml includes scrollable picker, --fc-* tokens, batch latency UI, and valid inline script', () => {
+  const html = renderSettingsHtml({ version: '1.0.10' });
+  assert.equal(html.includes('--fc-muted:'), true);
+  assert.equal(/--muted\s*:/.test(html), false);
+  assert.equal(html.includes('grid-template-rows: minmax(0, 1fr);'), true);
+  assert.equal(html.includes('测延迟'), true);
+  assert.equal(html.includes('测速中…'), true);
+  assert.equal(html.includes('排队中'), true);
+  assert.equal(html.includes('超时'), true);
+  assert.equal(html.includes('120000'), true);
+  assert.equal(html.includes('scrollTop'), true);
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scriptMatches.length, 1);
+  new vm.Script(scriptMatches[0][1], { filename: 'settings-ui-inline.js' });
 });
