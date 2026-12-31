@@ -1437,3 +1437,179 @@ test('client-ui Layer 4 ignores tool outputs inside agent-response, avoids reflo
     controller.dispose();
   }
 });
+
+test('client-ui caches suggestions under mutated fresh.turnId so subsequent sync() keeps all 3 chips', async () => {
+  const { doc } = createMiniDom();
+  const { respWrap } = createAgyCompletedConversationDom(doc);
+  const md = respWrap.querySelector('[data-markdown-root]');
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-turn-drift' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let resolveGenerate = null;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        return new Promise(r => { resolveGenerate = r; });
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    const pending = controller.triggerGenerate({ force: false });
+    assert.ok(resolveGenerate, 'request should be in flight');
+
+    // Assistant reply text updates slightly while generation is in flight -> turnId changes
+    if (md) md.textContent = `${md.textContent} (已补充细节)`;
+    resolveGenerate({
+      ok: true,
+      suggestions: [
+        { title: '保留建议 1', prompt: '第一条建议应该保留' },
+        { title: '保留建议 2', prompt: '第二条建议应该保留' },
+        { title: '保留建议 3', prompt: '第三条建议应该保留' }
+      ]
+    });
+    await pending;
+
+    assert.equal(doc.querySelectorAll('[data-testid="ptmod-followup-chip"]').length, 3);
+    // Subsequent sync() must NOT wipe the 3 chips back to just the refresh icon
+    controller.sync();
+    assert.equal(doc.querySelectorAll('[data-testid="ptmod-followup-chip"]').length, 3);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('client-ui on-reply-complete skips initial settled turn and triggers when a new turnId arrives even without busy transition', async () => {
+  const { doc } = createMiniDom();
+  const { view } = createAgyCompletedConversationDom(doc);
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { pathname: '/c/conv-new-turn' },
+    addEventListener() {},
+    getComputedStyle: el => ({
+      display: el.style?.display || 'block',
+      flexDirection: 'row',
+      visibility: 'visible',
+      opacity: '1'
+    }),
+    Event: class Event { constructor(t) { this.type = t; } }
+  };
+
+  const clientCode = readFileSync(resolve('lib/client-ui.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientCode, sandbox);
+
+  let genCount = 0;
+  const controller = sandbox.__ptmodCreateFollowupCards({
+    document: doc,
+    window: win,
+    initialConfig: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' },
+    async request(method) {
+      if (method === 'followup.getConfig') {
+        return { ok: true, config: { enabled: true, ready: true, hasApiKey: true, model: 'm1', triggerMode: 'on-reply-complete' } };
+      }
+      if (method === 'followup.generate') {
+        genCount++;
+        return {
+          ok: true,
+          suggestions: [
+            { title: '自动追问 1', prompt: '新回复完成后自动生成的建议 1' },
+            { title: '自动追问 2', prompt: '新回复完成后自动生成的建议 2' },
+            { title: '自动追问 3', prompt: '新回复完成后自动生成的建议 3' }
+          ]
+        };
+      }
+      return { ok: false };
+    }
+  });
+
+  try {
+    // 1. Initial sync on an already settled turn only records seenTurnId (no wasted LLM call)
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 0, 'initial settled turn must not auto-generate in on-reply-complete mode');
+
+    // 2. A genuinely new completed user + agent-response turn appears (busy transition was missed)
+    const userStep2 = doc.createElement('div');
+    userStep2.setAttribute('data-testid', 'user-input-step');
+    const userBubble2 = doc.createElement('div');
+    userBubble2.setAttribute('data-testid', 'user-message-bubble');
+    userBubble2.textContent = '继续排查第二个问题';
+    userStep2.appendChild(userBubble2);
+
+    const respWrap2 = doc.createElement('div');
+    const agentResp2 = doc.createElement('div');
+    agentResp2.setAttribute('data-testid', 'agent-response');
+    const md2 = doc.createElement('div');
+    md2.setAttribute('data-markdown-root', 'true');
+    md2.textContent = '已经定位到第二个问题并修复完成。';
+    agentResp2.appendChild(md2);
+    const footer2 = doc.createElement('div');
+    footer2.style.display = 'flex';
+    const copyBtn2 = doc.createElement('button');
+    copyBtn2.setAttribute('aria-label', '复制');
+    footer2.appendChild(copyBtn2);
+    respWrap2.appendChild(agentResp2);
+    respWrap2.appendChild(footer2);
+
+    const inputBox = view.querySelector('[data-testid="agent-input-box"]');
+    const idx = view.children.indexOf(inputBox);
+    if (idx >= 0) {
+      view.children.splice(idx, 0, userStep2, respWrap2);
+      userStep2.parentElement = view;
+      respWrap2.parentElement = view;
+    } else {
+      view.appendChild(userStep2);
+      view.appendChild(respWrap2);
+    }
+
+    controller.sync();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(genCount, 1, 'new completed turn must auto-trigger even if busy transition was missed');
+    assert.equal(doc.querySelectorAll('[data-testid="ptmod-followup-chip"]').length, 3);
+  } finally {
+    controller.dispose();
+  }
+});

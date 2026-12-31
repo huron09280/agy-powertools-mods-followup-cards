@@ -13,7 +13,10 @@ An independently maintained **Companion Mod** for **Antigravity 2.0** and **Agy 
 - **Configurable trigger modes**:
   - `on-reply-complete` (default): Generates automatically when a turn finishes + manual `↻` refresh (zero unsolicited API calls when browsing history).
   - `on-visit` (opt-in): Also auto-generates after a 350 ms dwell when opening an uncached conversation.
-- **Built-in Sidecar Settings UI**: Supports OpenAI Chat Completions, OpenAI Responses, Anthropic, and Gemini APIs. Optionally prefills non-secret endpoint metadata from Powertools `ai-providers.json` (read-only) while keeping your API key isolated in this plugin's own `0600` config or an environment variable.
+- **Built-in Sidecar Settings UI**:
+  - Powertools-style 3-column picker (provider rail / searchable scrollable model list / thinking level) with automatic `/models` fetching and protocol detection across OpenAI Chat Completions, OpenAI Responses, Anthropic, and Gemini APIs, including per-model native endpoints and reasoning levels.
+  - One-click batch latency test in the picker toolbar (bounded concurrency, inline queued / testing / color-coded latency / timeout / error badges, and cancel support).
+  - Configurable request timeout (15s–120s, default 45s). Optionally prefills non-secret endpoint metadata from Powertools `ai-providers.json` (read-only) while keeping your API key isolated in this plugin's own `0600` config or an environment variable.
 
 ## Installation
 
@@ -47,7 +50,7 @@ Designed strictly according to the [Agy Powertools Companion Plugin Guide](https
   - Optionally reads non-secret provider metadata (`name`, `protocol`, `baseUrl`, `models`) read-only from `~/.gemini/antigravity/plugin_data/agy-powertools/ai-providers.json`, and when "Follow Powertools intent prediction model" is enabled, reads only the non-secret model selection fields (`betaAiPredictModel`, `betaAiModel`, `betaAiPredictEffort`) from `agy-powertools/settings.json` read-only. **Never accesses OS keyrings, Powertools credentials, or OAuth refresh tokens.**
   - Reads Antigravity's `DevToolsActivePort` read-only to attach over loopback CDP.
 - **Registered components**: Registers 1 Sidecar (`sidecars/followup-cards`) with an auxiliary settings web UI. Registers no MCP server and no hooks.
-- **Network requests**: Sends outbound requests only to the user-configured LLM API endpoint on generation or connection test. Zero telemetry and zero remote code downloads.
+- **Network requests**: Sends outbound requests only to the user-configured LLM API endpoint for follow-up generation, model listing (`/models`), or connection/latency tests. Zero telemetry and zero remote code downloads.
 - **Safe DOM rendering**: Zero `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or `eval`. All CSS/DOM/global identifiers are namespaced with `.ptmod-followup-*` / `__ptmodFollowup*`.
 
 ## Uninstall
